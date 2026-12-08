@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<!--
+  frontend/index.html — простая веб-страница (фронтенд) для нашего API.
+
+  Это отдельное приложение: оно ничего не знает о Flask и SQLite,
+  а общается с сервером только через HTTP-запросы к REST API,
+  как любой другой клиент (мобильное приложение, бот, curl).
+
+  Как запустить:
+    1. В первом терминале запустите API:         flask run --debug
+    2. Во втором терминале перейдите в папку frontend и запустите
+       простой веб-сервер для статических файлов: python -m http.server 8000
+    3. Откройте в браузере: http://localhost:8000
+
+  Страница работает на http://localhost:8000, а API — на http://127.0.0.1:5000.
+  Это РАЗНЫЕ источники (origin), поэтому браузер применяет CORS.
+  Откройте инструменты разработчика (F12) → вкладка Network (Сеть):
+  там видны все запросы, включая предварительные OPTIONS-запросы (preflight).
+
+  Файл состоит из трёх частей:
+    <style>  — оформление (CSS)
+    <body>   — разметка страницы (HTML)
+    <script> — логика: запросы к API и отрисовка заметок (JavaScript)
+-->
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <!-- Чтобы страница нормально выглядела на телефоне -->
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Заметки</title>
+  <!-- Пустая иконка вкладки: иначе браузер запросит /favicon.ico и получит 404 -->
+  <link rel="icon" href="data:,">
+
+  <style>
+    /* Переменные CSS: цвета задаются в одном месте и используются ниже через var(...) */
+    :root {
+      --bg: #f5f5f4;
+      --card: #ffffff;
+      --text: #1c1917;
+      --muted: #78716c;
+      --border: #e7e5e4;
+      --accent: #2563eb;
+      --danger: #dc2626;
+    }
+
+    /* box-sizing: border-box — ширина элемента включает отступы и рамку.
+       Без этого width: 100% + padding вылезает за границы. */
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+
+    /* Контент по центру страницы, не шире 680px */
+    main {
+      max-width: 680px;
+      margin: 0 auto;
+      padding: 32px 16px 64px;
+    }
+
+    h1 { margin: 0; font-size: 28px; }
+    .subtitle { margin: 4px 0 24px; color: var(--muted); }
+
+    /* «Карточка» — белый блок с рамкой. Используется для формы и заметок. */
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+
+    /* flex + column: элементы формы идут друг под другом с промежутком 10px */
+    #note-form {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 24px;
+    }
+    #note-form h2 { margin: 0; font-size: 18px; }
+    /* В режиме редактирования форма подсвечивается синей рамкой */
+    #note-form.editing { border-color: var(--accent); }
+
+    input, textarea {
+      font: inherit;
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--card);
+      color: inherit;
+    }
+    textarea { resize: vertical; }
+    input:focus, textarea:focus {
+      outline: 2px solid var(--accent);
+      outline-offset: -1px;
+    }
+
+    button {
+      font: inherit;
+      padding: 8px 16px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--card);
+      color: var(--text);
+      cursor: pointer;
+    }
+    button:hover { background: var(--bg); }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.primary:hover { opacity: 0.9; }
+    button.danger { color: var(--danger); }
+    button.small { padding: 4px 12px; font-size: 14px; }
+
+    .form-buttons { display: flex; gap: 8px; }
+
+    /* Ошибки и сообщения */
+    .errors { margin: 0; padding-left: 20px; color: var(--danger); font-size: 14px; }
+    .errors:empty { display: none; }
+    #message {
+      margin-bottom: 16px;
+      padding: 10px 12px;
+      border: 1px solid #fecaca;
+      border-radius: 8px;
+      background: #fef2f2;
+      color: var(--danger);
+    }
+
+    /* Строка с поиском и счётчиком */
+    .toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+    .toolbar input { flex: 1; }
+    #total { color: var(--muted); white-space: nowrap; }
+
+    /* Список заметок */
+    #notes-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    /* overflow-wrap: anywhere — длинное слово без пробелов не растянет карточку */
+    .note h3 { margin: 0 0 4px; font-size: 17px; overflow-wrap: anywhere; }
+    /* pre-wrap — сохранить переносы строк, которые пользователь ввёл в тексте */
+    .note p { margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .note p:empty { display: none; }
+    .note-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .note-buttons { display: flex; gap: 8px; }
+    .meta { color: var(--muted); font-size: 13px; }
+    #empty { color: var(--muted); text-align: center; }
+
+    /* Строка с последним HTTP-запросом внизу страницы */
+    #request-log {
+      margin-top: 32px;
+      color: var(--muted);
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 13px;
+    }
+  </style>
+</head>
+
+<body>
+  <main>
+    <h1>Заметки</h1>
+    <p class="subtitle">Простой фронтенд для notes-api</p>
+
+    <!-- Сообщение об ошибке (например, сервер не запущен). hidden — скрыто. -->
+    <div id="message" hidden></div>
+
+    <!--
+      Форма создания и редактирования заметки.
+      Атрибутов required и maxlength у полей намеренно нет: проверку делает
+      сервер. Отправьте пустой заголовок и увидите ответ API 422 с описанием
+      ошибки. В настоящих проектах проверяют и на клиенте (удобнее
+      пользователю), и на сервере (обязательно: клиента можно обойти).
+    -->
+    <form id="note-form" class="card">
+      <h2 id="form-heading">Новая заметка</h2>
+      <input id="title" placeholder="Заголовок" autocomplete="off">
+      <textarea id="content" placeholder="Текст заметки" rows="4"></textarea>
+      <ul id="form-errors" class="errors"></ul>
+      <div class="form-buttons">
+        <button type="submit" id="submit-button" class="primary">Добавить</button>
+        <button type="button" id="cancel-button" hidden>Отмена</button>
+      </div>
+    </form>
+
+    <div class="toolbar">
+      <input id="search" type="search" placeholder="Поиск по заголовку и тексту">
+      <span id="total"></span>
+    </div>
+
+    <ul id="notes-list"></ul>
+    <p id="empty" hidden>Заметок пока нет</p>
+
+    <div id="request-log">Запросов ещё не было</div>
+  </main>
+
+  <script>
+    // =======================================================================
+    // Настройки
+    // =======================================================================
+
+    // Адрес нашего API. Если запускаете Flask на другом порту, поменяйте здесь.
+    const API_URL = "http://127.0.0.1:5000/api/notes";
+
+    // Названия полей для сообщений об ошибках (сервер присылает имена полей).
+    const FIELD_NAMES = { title: "Заголовок", content: "Текст" };
+
+    // Состояние страницы: какую заметку сейчас редактируем.
+    // null — никакую, форма создаёт новую заметку.
+    let editingId = null;
+
+    // Находим элементы страницы один раз и сохраняем в переменные.
+    const form = document.getElementById("note-form");
+    const formHeading = document.getElementById("form-heading");
+    const titleInput = document.getElementById("title");
+    const contentInput = document.getElementById("content");
+    const formErrors = document.getElementById("form-errors");
+    const submitButton = document.getElementById("submit-button");
+    const cancelButton = document.getElementById("cancel-button");
+    const searchInput = document.getElementById("search");
+    const totalLabel = document.getElementById("total");
+    const notesList = document.getElementById("notes-list");
+    const emptyLabel = document.getElementById("empty");
+    const message = document.getElementById("message");
+    const requestLog = document.getElementById("request-log");
+
+
+    // =======================================================================
+    // Работа с API
+    // =======================================================================
+
+    /**
+     * Отправить HTTP-запрос к API и вернуть JSON из ответа.
+     *
+     * fetch — встроенная функция браузера для HTTP-запросов. Она асинхронная:
+     * запрос идёт по сети, а страница в это время не «зависает».
+     * await ждёт ответа, не блокируя браузер. await можно писать только
+     * внутри функции, объявленной как async.
+     *
+     * Если сервер ответил ошибкой (4xx/5xx), функция выбрасывает исключение
+     * с текстом из JSON-ответа. Поймать его можно через try/catch.
+     */
+    async function api(method, url, body) {
+      const options = { method: method, headers: {} };
+
+      // Если есть тело запроса, превращаем объект в JSON-строку и сообщаем
+      // серверу формат через заголовок Content-Type.
+      if (body !== undefined) {
+        options.headers["Content-Type"] = "application/json";
+        options.body = JSON.stringify(body);
+      }
+
+      let response;
+      try {
+        response = await fetch(url, options);
+      } catch (networkError) {
+        // fetch выбрасывает исключение, только если ответа не было вообще:
+        // сервер не запущен или браузер заблокировал ответ из-за CORS.
+        // На ответы 404 или 500 fetch исключение НЕ выбрасывает!
+        logRequest(method, url, "нет ответа");
+        throw new Error(
+          "Сервер не отвечает. Проверьте, что API запущен (flask run). " +
+          "Если запущен, откройте консоль браузера (F12): возможно, это ошибка CORS."
+        );
+      }
+
+      logRequest(method, url, `${response.status} ${response.statusText}`);
+
+      // У ответа 204 No Content тела нет, читать JSON не из чего.
+      const data = response.status === 204 ? null : await response.json();
+
+      // response.ok — true для кодов 200–299.
+      if (!response.ok) {
+        // Наш API присылает ошибки в формате {"error": {"message": ..., "details": ...}}
+        const error = new Error(data.error.message);
+        error.details = data.error.details; // ошибки по полям (только у 422)
+        throw error;
+      }
+      return data;
+    }
+
+    /** Показать последний запрос внизу страницы и записать его в консоль. */
+    function logRequest(method, url, result) {
+      // new URL(...) разбирает адрес на части: берём путь и query-параметры.
+      const { pathname, search } = new URL(url);
+      const line = `${method} ${pathname}${decodeURIComponent(search)} → ${result}`;
+      requestLog.textContent = "Последний запрос: " + line;
+      console.log(line);
+    }
+
+
+    // =======================================================================
+    // Отрисовка
+    // =======================================================================
+
+    /** Загрузить заметки с сервера (с учётом поиска) и показать их. */
+    async function loadNotes() {
+      // URLSearchParams собирает query-строку и сам кодирует пробелы
+      // и кириллицу: {search: "мой текст"} → "search=%D0%BC%D0%BE%D0%B9+..."
+      const params = new URLSearchParams({ limit: 100 });
+      const search = searchInput.value.trim();
+      if (search) {
+        params.set("search", search);
+      }
+
+      try {
+        const data = await api("GET", `${API_URL}?${params}`);
+        renderNotes(data.items);
+        totalLabel.textContent = `Всего: ${data.total}`;
+        hideMessage();
+      } catch (error) {
+        showMessage(error.message);
+      }
+    }
+
+    /**
+     * Нарисовать список заметок.
+     *
+     * БЕЗОПАСНОСТЬ: текст заметок мы вставляем через textContent, а не
+     * через innerHTML. Если кто-то сохранит заметку с заголовком
+     * "<img src=x onerror=alert(1)>", innerHTML выполнил бы этот код
+     * (уязвимость XSS), а textContent покажет его как обычный текст.
+     */
+    function renderNotes(notes) {
+      notesList.replaceChildren(); // очистить старый список
+
+      for (const note of notes) {
+        const item = document.createElement("li");
+        item.className = "note card";
+
+        const title = document.createElement("h3");
+        title.textContent = note.title;
+
+        const content = document.createElement("p");
+        content.textContent = note.content;
+
+        const meta = document.createElement("span");
+        meta.className = "meta";
+        meta.textContent = `#${note.id} · изменено ${formatDate(note.updated_at)}`;
+
+        const editButton = document.createElement("button");
+        editButton.className = "small";
+        editButton.textContent = "Изменить";
+        // Стрелочная функция «запоминает» конкретную заметку note для этой кнопки.
+        editButton.addEventListener("click", () => startEditing(note));
+
+        const deleteButton = document.createElement("button");
+        deleteButton.className = "small danger";
+        deleteButton.textContent = "Удалить";
+        deleteButton.addEventListener("click", () => deleteNote(note));
+
+        const buttons = document.createElement("div");
+        buttons.className = "note-buttons";
+        buttons.append(editButton, deleteButton);
+
+        const footer = document.createElement("div");
+        footer.className = "note-footer";
+        footer.append(meta, buttons);
+
+        item.append(title, content, footer);
+        notesList.append(item);
+      }
+
+      emptyLabel.hidden = notes.length > 0;
+    }
+
+    /**
+     * Сервер хранит время в UTC ("2026-12-08T14:30:00Z").
+     * Date переводит его в часовой пояс пользователя,
+     * а toLocaleString форматирует по-русски: "08.12.2026, 17:30:00".
+     */
+    function formatDate(isoString) {
+      return new Date(isoString).toLocaleString("ru-RU");
+    }
+
+    function showMessage(text) {
+      message.textContent = text;
+      message.hidden = false;
+    }
+
+    function hideMessage() {
+      message.hidden = true;
+    }
+
+    /** Показать ошибки под формой. Для 422 — по каждому полю отдельно. */
+    function showFormErrors(error) {
+      formErrors.replaceChildren();
+      const lines = error.details
+        ? Object.entries(error.details).map(([field, text]) => `${FIELD_NAMES[field] || field}: ${text}`)
+        : [error.message];
+
+      for (const line of lines) {
+        const li = document.createElement("li");
+        li.textContent = line;
+        formErrors.append(li);
+      }
+    }
+
+
+    // =======================================================================
+    // Действия пользователя
+    // =======================================================================
+
+    /** Перевести форму в режим редактирования заметки. */
+    function startEditing(note) {
+      editingId = note.id;
+      titleInput.value = note.title;
+      contentInput.value = note.content;
+      formHeading.textContent = `Редактирование заметки #${note.id}`;
+      submitButton.textContent = "Сохранить";
+      cancelButton.hidden = false;
+      form.classList.add("editing");
+      formErrors.replaceChildren();
+      titleInput.focus();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    /** Вернуть форму в режим создания новой заметки. */
+    function resetForm() {
+      editingId = null;
+      form.reset(); // очистить поля формы
+      formHeading.textContent = "Новая заметка";
+      submitButton.textContent = "Добавить";
+      cancelButton.hidden = true;
+      form.classList.remove("editing");
+      formErrors.replaceChildren();
+    }
+
+    async function deleteNote(note) {
+      // confirm — стандартное окно браузера «ОК / Отмена»
+      if (!confirm(`Удалить заметку «${note.title}»?`)) {
+        return;
+      }
+      try {
+        await api("DELETE", `${API_URL}/${note.id}`);
+        if (editingId === note.id) {
+          resetForm(); // удалили заметку, которую сейчас редактировали
+        }
+        await loadNotes();
+      } catch (error) {
+        showMessage(error.message);
+      }
+    }
+
+    // Отправка формы: создание (POST) или сохранение изменений (PUT).
+    form.addEventListener("submit", async (event) => {
+      // Без этой строки браузер отправил бы форму «по-старому»
+      // и перезагрузил страницу. Мы отправляем данные сами через fetch.
+      event.preventDefault();
+      formErrors.replaceChildren();
+
+      const body = { title: titleInput.value, content: contentInput.value };
+
+      try {
+        if (editingId === null) {
+          await api("POST", API_URL, body);
+        } else {
+          // Форма всегда отправляет ОБА поля, то есть заметку целиком,
+          // поэтому это PUT. PATCH подошёл бы, если бы мы меняли одно поле,
+          // например только заголовок.
+          await api("PUT", `${API_URL}/${editingId}`, body);
+        }
+        resetForm();
+        await loadNotes();
+      } catch (error) {
+        showFormErrors(error);
+      }
+    });
+
+    cancelButton.addEventListener("click", resetForm);
+
+    // Поиск при вводе текста. Чтобы не отправлять запрос на каждую букву,
+    // ждём 300 мс после последнего нажатия (этот приём называют debounce).
+    let searchTimer;
+    searchInput.addEventListener("input", () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(loadNotes, 300);
+    });
+
+
+    // =======================================================================
+    // Старт: загрузить заметки при открытии страницы
+    // =======================================================================
+    loadNotes();
+  </script>
+</body>
+</html>

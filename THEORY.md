@@ -212,6 +212,8 @@ Access-Control-Allow-Headers: Content-Type
   своего фронтенда.
 
 📍 В коде: `add_cors_headers()` в `app.py`, тест `test_cors_preflight_request`.
+Увидеть вживую: откройте `frontend/index.html` через `python -m http.server 8000`
+(см. README) и посмотрите вкладку Network в инструментах разработчика (F12).
 
 ---
 
