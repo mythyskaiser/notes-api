@@ -1,0 +1,16 @@
+# Виртуальное окружение Python
+.venv/
+venv/
+
+# Кэш Python и pytest
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Файл базы данных: у каждого разработчика своя локальная база
+*.db
+
+# Настройки редакторов
+.idea/
+.vscode/
+.DS_Store
